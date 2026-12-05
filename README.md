@@ -3,14 +3,14 @@
 
 **Safe and Verified AI course at University of Trieste (prof. Laura Nenzi)**
 
-by Renee Nguyene, Giovanni Zedda
+by Renee Nguyen, Giovanni Zedda
 
 A.Y. 2026-2027
 
 ### Setup
 
-1. Install in your environment the dependencies listed in the `pyproject.toml`. You can use the `uv` tool.
-2. Execute from the root of the project the python script `scripts/download_data.py` to get the data used. ~250MB disk space required
+1. Install in your environment the dependencies listed in the `pyproject.toml` file. You can use the `uv` tool.
+2. Execute from the root of the project the python script `scripts/download_data.py` to get the data used. ~250MB disk space required.
 
 ---
 Renee Nguyen, MSc student in Data Science and Artificial Intelligence 
