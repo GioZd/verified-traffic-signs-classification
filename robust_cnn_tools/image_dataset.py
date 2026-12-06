@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import torch
-from torchvision import transforms
+from torchvision.transforms import v2
 from torch.utils.data import Dataset
 
 from PIL import Image
@@ -123,7 +123,10 @@ class ImageDataset(Dataset):
         """
         self.file_paths = file_paths
         self.labels = labels
-        self.transform = transform or transforms.ToTensor()
+        self.transform = transform or v2.Compose([
+                                        v2.ToImage(), 
+                                        v2.ToDtype(torch.float32, scale=True)
+                                    ])
 
     def __len__(self):
         return len(self.file_paths)

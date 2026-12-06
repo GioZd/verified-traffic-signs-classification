@@ -6,9 +6,11 @@ from .image_dataset import (
     get_labels_from_annotations
 )
 
+from .cnn_model import CNN
 
 __all__ = [
     'ImageDataset',
     'ImgAnnotations',
-    'get_labels_from_annotations'
+    'get_labels_from_annotations',
+    'CNN'
 ]
