@@ -16,6 +16,37 @@ A.Y. 2026-2027
 uv pip install -e .
 ```
 
+### About the Data
+
+Data are Belgian traffic signs images downlaoded from [https://btsd.ethz.ch/shareddata/](https://btsd.ethz.ch/shareddata/) academic mirror. 
+~4500 training images and ~1500 testing images are present in the dataset. 
+Data preprocessing includes a change of size to 64x64 and grouping the 62 distinct labels into new 5 categories 
+(warning signs, priority signs, mandatory signs, prohibitionary signs and indication signs)
+
+
+### ToDo List
+- Verification script:
+    1. Define the property properly.
+    2. Define and try one or more adversarial attacks.
+    3. Run the verifier -> Verified, Falsified, Timeout.
+    4. Iterate over ~100 pictures from the testing set and count the proportion of each outcome.
+    5. Show the Falsified pictures.
+
+- Robust training
+    1. `--robustness 0` trains a model with standard training (implemented).
+    2. `--robustness 1` trains a model with data augmentation and dropout rate = 0.2.
+        data augmentation could be selecting a random patch 
+        (even bigger than the verification patch size, e.g., 
+        must verify 4x4 patches perturbation, 
+        then substitute with random noise 8x8 patches, or multiple sparse 4x4 patches).
+    3. `--robustness 2` trains a model with adversarial training.
+
+- Adversarial attacks
+    1. Define one or more kinds of adversarial attacks.
+    2. Use them in adversarial training.
+    3. Measure standard accuracy and adversarial accuracy of all models.
+    4. Use the adversarial attack before verification, because it should be quicker.
+
 ---
 Renee Nguyen, MSc student in Data Science and Artificial Intelligence 
 
