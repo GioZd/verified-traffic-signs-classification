@@ -88,11 +88,14 @@ def get_dataset(which: Literal['Training', 'Testing'] = 'Training', **kwargs) ->
     labels = get_labels_from_annotations(
         ppm_paths, img_annotations, agg_rule=agg_rule
     )
-    crop_transformation = v2.Compose([
-        v2.ToImage(),
-        v2.Resize((64, 64), antialias=True, interpolation='bilinear'),
-        v2.ToDtype(torch.float32, scale=True)
-    ])
+    crop_transformation = kwargs.get(
+        'transform', 
+        v2.Compose([
+            v2.ToImage(),
+            v2.Resize((64, 64), antialias=True, interpolation='bilinear'),
+            v2.ToDtype(torch.float32, scale=True)
+        ])
+    )
     dataset = ImageDataset(ppm_paths, labels, transform=crop_transformation)
     return dataset
 
@@ -228,6 +231,45 @@ def _no_robust_training(**kwargs):
                             criterion=nn.CrossEntropyLoss(),
                             epochs=epochs,
                             testloader=test_dataloader,
+                            device=device,
+                            check_test_error_every=10,
+                            save_history = save_history)
+    return model, history
+
+
+def _augmented_training(**kwargs):
+    epochs: int = kwargs.get('epochs', 20)
+    batch_size: int = kwargs.get('batch_size', 32)
+    lr: float = kwargs.get('lr', 1e-3)
+    save_history: bool = kwargs.get('save_history', False)
+    device: torch.device = kwargs.get("device", get_default_device())
+
+    model = CNN(num_classes=5, dropout=0.2)
+    num_trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"CNN learnable parameters: {num_trainable_params:,}")
+
+    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=0.1)
+    augmented_transform = v2.Compose([
+            v2.ToImage(),
+            v2.Resize((64, 64), antialias=True, interpolation='bilinear'),
+            v2.ToDtype(torch.float32, scale=True),
+            v2.RandomErasing(p=0.5, scale=(0.01, 0.1), ratio=(0.3, 3.4), value='random'), # type:ignore
+            v2.RandomErasing(p=0.5, scale=(0.01, 0.1), ratio=(0.3, 3.4), value='random'), # type: ignore
+            v2.RandomErasing(p=0.5, scale=(0.01, 0.1), ratio=(0.3, 3.4), value='random') # type: ignore
+    ])
+    train_dataset = get_dataset('Training', 
+                                agg_rule=categorize_signs, 
+                                transform=augmented_transform)
+    test_dataset = get_dataset('Testing', agg_rule=categorize_signs)
+    train_dataloader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    test_dataloader = DataLoader(test_dataset, batch_size=256, shuffle=False)
+    _, history = train_loop(model, 
+                            train_dataloader, 
+                            optimizer, 
+                            criterion=nn.CrossEntropyLoss(),
+                            epochs=epochs,
+                            testloader=test_dataloader,
+                            device=device,
                             check_test_error_every=10,
                             save_history = save_history)
     return model, history
@@ -244,6 +286,12 @@ def train_robust(robustness_level: int,
         model, history = _no_robust_training(epochs=epochs, 
                                              batch_size=batch_size, 
                                              lr=lr, 
+                                             save_history=save_history,
+                                             device=my_device)
+    elif robustness_level == 1:
+        model, history = _augmented_training(epochs=epochs,
+                                             batch_size=batch_size,
+                                             lr=lr,
                                              save_history=save_history,
                                              device=my_device)
     else:
@@ -268,7 +316,9 @@ if __name__ == '__main__':
     ROBUSTNESS_LEVEL: int = args.robustness
 
     robustness_levels = {
-        0:  'basic'
+        0:  'basic',
+        1:  'augmented',
+        2:  'adversarial'
     }
     if ROBUSTNESS_LEVEL not in robustness_levels:
         raise ValueError(f"Unsupported robustness level: {ROBUSTNESS_LEVEL}")
