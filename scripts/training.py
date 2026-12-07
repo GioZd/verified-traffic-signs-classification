@@ -17,7 +17,7 @@ from torchvision.transforms import v2
 import tqdm
 
 # custom modules
-from robust_cnn_tools import (
+from cnn_tools import (
     ImageDataset,
     ImgAnnotations,
     get_labels_from_annotations,

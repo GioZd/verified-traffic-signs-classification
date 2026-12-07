@@ -18,4 +18,4 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["robust_cnn_tools*"]
+include = ["cnn_tools*", "verification_tools*"]

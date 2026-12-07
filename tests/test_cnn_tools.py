@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import torch
 from torchvision.transforms import v2
 
-from robust_cnn_tools import (
+from cnn_tools import (
     ImageDataset,
     ImgAnnotations,
     get_labels_from_annotations
@@ -197,7 +197,6 @@ def test_picture_label_loader_with_crops():
 
     plt.axis("off")
     plt.show()
-
     
 
 if __name__=='__main__':
