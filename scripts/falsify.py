@@ -209,7 +209,9 @@ def compute_robustness(model_name: str,
 
 
 def outer_attack_loop(device: torch.device):
-    for name in ['belgium_tsc_64x64_basic', 'belgium_tsc_64x64_augmented']:
+    for name in ['belgium_tsc_64x64_basic', 
+                 'belgium_tsc_64x64_augmented', 
+                 'belgium_tsc_64x64_adversarial']:
         print("===========================")
         print(f"Measuring robustness of model {name}...")
         model_perf = compute_robustness(model_name=name,
@@ -219,7 +221,7 @@ def outer_attack_loop(device: torch.device):
                                         top_left_px=(16,16),
                                         bottom_right_px=(47,47),
                                         device=device,
-                                        steps=20, restarts=8, rel_step=0.2)
+                                        steps=20, restarts=12, rel_step=0.1)
 
         print(f"Total number of samples attacked: {model_perf['n_samples']}")
         print(f"Standard Accuracy: {model_perf['accuracy']:.1%}")

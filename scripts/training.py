@@ -9,6 +9,7 @@ from typing import Literal, Callable, TypeAlias
 # external modules
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader
 
@@ -23,6 +24,7 @@ from cnn_tools import (
     get_labels_from_annotations,
     CNN
 )
+from verification_tools import PatchSpec
 
 LossFn: TypeAlias = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 
@@ -209,7 +211,9 @@ def train_loop(model: nn.Module,
         
     return model, history
 
+
 def _no_robust_training(**kwargs):
+    """Standard training."""
     epochs: int = kwargs.get('epochs', 20)
     batch_size: int = kwargs.get('batch_size', 32)
     lr: float = kwargs.get('lr', 1e-3)
@@ -238,6 +242,7 @@ def _no_robust_training(**kwargs):
 
 
 def _augmented_training(**kwargs):
+    """Training with data augmentation."""
     epochs: int = kwargs.get('epochs', 20)
     batch_size: int = kwargs.get('batch_size', 32)
     lr: float = kwargs.get('lr', 1e-3)
@@ -275,6 +280,171 @@ def _augmented_training(**kwargs):
     return model, history
 
 
+def pgd_patch_batch(
+    model: nn.Module,
+    x: torch.Tensor,
+    targets: torch.Tensor,
+    patch_size: int = 8,
+    steps: int = 5,
+    rel_step: float = 0.2,
+    restarts: int = 1,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Generates adversarial examples for a batch `x` (B, C, H, W) in [0, 1]
+    by perturbing a random patch_size x patch_size patch per image.
+    """
+    was_training = model.training
+    model.eval()
+
+    b, c, h, w = x.shape
+    device = x.device
+    max_top = max(0, h - patch_size)
+    max_left = max(0, w - patch_size)
+
+    # Build a binary mask (B, 1, H, W) with 1s inside a random patch_size x patch_size window
+    mask = torch.zeros((b, 1, h, w), device=device)
+    for i in range(b):
+        top = int(
+            torch.randint(0, max_top + 1, (1,), 
+                          generator=generator, device=device).item()
+        ) if max_top > 0 else 0
+        left = int(
+            torch.randint(0, max_left + 1, (1,), 
+                          generator=generator, device=device).item()
+        ) if max_left > 0 else 0
+        mask[i, :, top : top + patch_size, left : left + patch_size] = 1.0
+
+    # Allowed box [lb, ub] = [0, 1] inside patch, [x, x] outside patch
+    lb = torch.where(mask > 0, torch.zeros_like(x), x)
+    ub = torch.where(mask > 0, torch.ones_like(x), x)
+    spec = PatchSpec(lb=lb, ub=ub)
+    box_lb, box_ub = spec.lb, spec.ub
+    box_width = box_ub - box_lb
+
+    best_adv = x.detach().clone()
+    best_loss = torch.full((b,), float("-inf"), device=device)
+
+    for r in range(restarts):
+        if r == 0:
+            # Start at box center (matches PGDAttack restart 0 convention)
+            adv = ((box_lb + box_ub) / 2.0).detach()
+        else:
+            u = torch.rand_like(x, generator=generator)
+            adv = (box_lb + u * box_width).detach()
+
+        for _ in range(steps):
+            adv = adv.detach().requires_grad_(True)
+            with torch.enable_grad():
+                logits = model(adv)
+                per_sample_loss = F.cross_entropy(logits, targets, reduction="none")
+                total_loss = per_sample_loss.sum()
+                (grad,) = torch.autograd.grad(total_loss, adv)
+
+            step_size = rel_step * box_width
+            adv = torch.clamp(adv.detach() + step_size * grad.sign(), 
+                              min=box_lb, max=box_ub)
+
+        with torch.no_grad():
+            final_loss = F.cross_entropy(model(adv), targets, reduction="none")
+            improved = final_loss > best_loss
+            best_loss = torch.where(improved, final_loss, best_loss)
+            best_adv = torch.where(improved.view(b, 1, 1, 1), adv, best_adv)
+
+    if was_training:
+        model.train()
+
+    return best_adv.detach()
+
+
+def _adversarial_training(**kwargs):
+    epochs: int = kwargs.get("epochs", 20)
+    batch_size: int = kwargs.get("batch_size", 32)
+    lr: float = kwargs.get("lr", 1e-3)
+    save_history: bool = kwargs.get("save_history", False)
+    device: torch.device = kwargs.get("device", get_default_device())
+
+    model = CNN(num_classes=5, dropout=0.2).to(device)
+    num_trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"CNN learnable parameters: {num_trainable_params:,}")
+
+    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=0.1)
+
+    train_dataset = get_dataset("Training", agg_rule=categorize_signs)
+    test_dataset = get_dataset("Testing", agg_rule=categorize_signs)
+    train_dataloader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    test_dataloader = DataLoader(test_dataset, batch_size=256, shuffle=False)
+
+    criterion = nn.CrossEntropyLoss()
+    gen = torch.Generator(device=device).manual_seed(0)
+
+    history = {
+        "train_loss": [],
+        "train_accuracy": [],
+        "test_loss": [],
+        "test_accuracy": [],
+    } if save_history else {}
+
+    for epoch in range(epochs):
+        model.train()
+        total_loss = 0.0
+        total_samples = 0
+        correct_preds = 0
+
+        loop = tqdm.tqdm(
+            train_dataloader,
+            desc=f"Epoch [{epoch + 1}/{epochs}]",
+            leave=True,
+            dynamic_ncols=True,
+        )
+        for x, lab in loop:
+            x = x.to(device)
+            targets = lab.long().to(device)
+            bsz = x.size(0)
+
+            # mix some original and some adversarial
+            use_pgd = torch.rand(1, generator=gen, device=device).item() < 0.5
+            if use_pgd:
+                inputs = pgd_patch_batch(
+                    model=model,
+                    x=x,
+                    targets=targets,
+                    patch_size=8,
+                    steps=5,
+                    rel_step=0.2,
+                    restarts=1,
+                    generator=gen,
+                )
+            else:
+                inputs = x
+
+            optimizer.zero_grad()
+            output = model(inputs)
+            loss = criterion(output, targets)
+            loss.backward()
+            optimizer.step()
+
+            pred = torch.argmax(output, dim=1)
+            correct_preds += (pred == targets).sum().item()
+            total_loss += loss.item() * bsz
+            total_samples += bsz
+            loop.set_postfix({"Loss": f"{loss.item():.4f}"})
+
+        avg_loss = total_loss / total_samples
+        acc = (correct_preds / total_samples) * 100.0
+        if save_history:
+            history["train_loss"].append(avg_loss)
+            history["train_accuracy"].append(acc)
+
+        if test_dataloader and (epoch + 1) % 10 == 0:
+            test_loss, test_acc = test_model(model, test_dataloader, criterion, device=device)
+            if save_history:
+                history["test_loss"].extend([None] * 9 + [test_loss])
+                history["test_accuracy"].extend([None] * 9 + [test_acc])
+
+    return model, history
+
+
+
 def train_robust(robustness_level: int,
                  epochs: int = 20,
                  batch_size: int = 32,
@@ -294,6 +464,12 @@ def train_robust(robustness_level: int,
                                              lr=lr,
                                              save_history=save_history,
                                              device=my_device)
+    elif robustness_level == 2:
+        model, history = _adversarial_training(epochs=epochs,
+                                               batch_size=batch_size,
+                                               lr=lr,
+                                               save_history=save_history,
+                                               device=my_device)
     else:
         raise NotImplementedError(f"{robustness_level} robustness level not implemented yet.")
 

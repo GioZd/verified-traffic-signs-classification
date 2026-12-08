@@ -47,6 +47,27 @@ Data preprocessing includes a change of size to 64x64 and grouping the 62 distin
     3. Measure standard accuracy and adversarial accuracy of all models.
     4. Use the adversarial attack before verification, because it should be quicker.
 
+
+### AI Policy (a reminder)
+
+Gemini (Auto) was used with the following purposes:
+- make `scripts/download_data.py`: a short and clear script that helps with reproducibility, 
+but outside the scope of the project;
+- propose some heuristics we hadn't thought of: 
+e.g., in PGDAttack it sets some starting point to some deterministic or edge values;
+- help with leveraging `torch` features that parallelize code neatly: 
+  e.g., `pgd_patch_batch` in `scripts/training.py` is AI prototyped;
+- get topic advice: e.g., "Is x a good idea? Why x is better than y?";
+- augmented web search and documentation browsing: e.g., "Find traffic sign datasets suitable for [...]";
+- help with `git` and dependencies structures;
+
+
+No agentic coding or vibe coding were used. Every single line was reviewed.
+
+Reports and `README.md` are entirely made by the authors.
+
+The choices of the algorithm for verification is the authors'
+
 ---
 Renee Nguyen, MSc student in Data Science and Artificial Intelligence 
 
