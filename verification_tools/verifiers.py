@@ -3,6 +3,11 @@ from collections.abc import Callable
 from dataclasses import dataclass 
 from typing import Literal, TypeAlias, Self
 
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
 import torch
 from torch import nn
 
@@ -54,25 +59,130 @@ class VerificationResult:
 
 class VerificationBackend(ABC):
     @abstractmethod
-    def verify(self, model: nn.Module, spec: PatchSpec) -> VerificationResult:
-        """Verify patch invariance/property on `model` given element-wise bounds `spec`."""
+    def verify(self, model: nn.Module, spec: PatchSpec, target: int) -> VerificationResult:
+        """Prove argmax(model(x)) == target for all x in [spec.lb, spec.ub]. """
+         
 
+
+def _margin_matrix(target: int, num_classes: int, device) -> torch.Tensor:
+    """C of shape (1, K-1, K): row r computes logit_target - logit_k, for each k != target."""
+    others = torch.tensor([k for k in range(num_classes) if k != target], device=device)
+    rows = torch.arange(num_classes - 1, device=device)
+    C = torch.zeros(1, num_classes - 1, num_classes, device=device)
+    C[0, rows, target] = 1.0
+    C[0, rows, others] = -1.0
+    return C
 
 class LiRPABackend(VerificationBackend):
-    def verify(self, model: nn.Module, spec: PatchSpec) -> VerificationResult:
-        # TODO: Wire up auto_LiRPA BoundedModule + compute_bounds here
-        # e.g., lb, ub = bounded_model.compute_bounds(x=(spec.lb,), ...)
-        raise NotImplementedError("Connect auto_LiRPA here")
+    """Incomplete verifier: 'verified' or 'unknown', never 'violated' (leave that to the attacks).
+    method: 'CROWN' (fast), 'alpha-CROWN' (tighter, optimizes slopes with gradients)."""
 
+    def __init__(self, method: str = "CROWN", 
+                iterations: int = 20, 
+                lr_alpha: float = 0.1) -> None:
+        
+        self.method = method
+        self.iterations = iterations
+        self.lr_alpha = lr_alpha
+        self._bounded: dict[int, object] = {}   # one BoundedModule per model, reused across images
+
+    def _get_bounded(self, model: nn.Module, x: torch.Tensor):
+        
+        from auto_LiRPA import BoundedModule
+
+        key = id(model)
+
+        if key not in self._bounded:
+            self._bounded[key] = BoundedModule(
+                model,
+                torch.zeros_like(x),
+                device=x.device,
+            )
+
+        return self._bounded[key]    
+
+
+    def verify(self, model: nn.Module, spec: PatchSpec, target: int) -> VerificationResult:
+        
+        from auto_LiRPA import BoundedTensor
+        from auto_LiRPA.perturbations import PerturbationLpNorm
+
+        lb, ub = spec.lb, spec.ub
+        if lb.ndim == 3:
+            lb, ub = lb.unsqueeze(0), ub.unsqueeze(0)
+        x = (lb + ub) / 2
+        bm = self._get_bounded(model, x)
+
+        with torch.no_grad():
+            num_classes = model(x).shape[1]
+        C = _margin_matrix(target, num_classes, x.device)
+
+        ptb = PerturbationLpNorm(norm=float("inf"), x_L=lb, x_U=ub)
+        bx = BoundedTensor(x, ptb)
+        margin_lb, _ = bm.compute_bounds(x=(bx,), C=C, method=self.method)  # (1, K-1)
+        worst = float(margin_lb.min())
+
+        return VerificationResult(
+            status="verified" if worst > 0 else "unknown",
+            details={"method": self.method, "worst_margin_lb": worst},
+        )
 
 class AlphaBetaCROWNBackend(VerificationBackend):
-    def verify(self, model: nn.Module, spec: PatchSpec) -> VerificationResult:
-        # TODO: Wire up alpha-beta-CROWN config / solver invocation here
-        raise NotImplementedError("Connect alpha-beta-CROWN here")
+    def __init__(self, timeout: float = 60.0, device: str = "cpu", abcrown_dir: str | None = None) -> None:
+        self.timeout = timeout
+        self.device = device
+        self.dir = Path(abcrown_dir or os.environ.get("ABCROWN_DIR", ""))
+        if not (self.dir / "abcrown.py").exists():
+            raise FileNotFoundError("Set ABCROWN_DIR to alpha-beta-CROWN/complete_verifier")
+
+    @staticmethod
+    def _write_vnnlib(path: Path, lb: torch.Tensor, ub: torch.Tensor, target: int, K: int) -> None:
+        lb, ub = lb.flatten().tolist(), ub.flatten().tolist()
+        lines = [f"(declare-const X_{i} Real)" for i in range(len(lb))]
+        lines += [f"(declare-const Y_{k} Real)" for k in range(K)]
+        for i, (l, u) in enumerate(zip(lb, ub)):
+            lines += [f"(assert (>= X_{i} {l:.8f}))", f"(assert (<= X_{i} {u:.8f}))"]
+        # the *unsafe* region: some other class scores at least as high as the target
+        bad = " ".join(f"(and (>= Y_{k} Y_{target}))" for k in range(K) if k != target)
+        lines.append(f"(assert (or {bad}))")
+        path.write_text("\n".join(lines))
+
+    def verify(self, model: nn.Module, spec: PatchSpec, target: int) -> VerificationResult:
+        lb, ub = spec.lb, spec.ub
+        if lb.ndim == 3:
+            lb, ub = lb.unsqueeze(0), ub.unsqueeze(0)
+        x = ((lb + ub) / 2).cpu()
+        model = model.cpu().eval()
+        with torch.no_grad():
+            K = model(x).shape[1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            onnx, vnn, res = tmp / "m.onnx", tmp / "p.vnnlib", tmp / "res.txt"
+            torch.onnx.export(model, x, str(onnx), opset_version=12, input_names=["x"], output_names=["y"])
+            self._write_vnnlib(vnn, lb.cpu(), ub.cpu(), target, K)
+            cmd = ["python", "abcrown.py", "--onnx_path", str(onnx), "--vnnlib_path", str(vnn),
+                   "--timeout", str(self.timeout), "--results_file", str(res), "--device", self.device]
+            try:
+                subprocess.run(cmd, cwd=self.dir, capture_output=True, text=True, timeout=self.timeout + 60)
+            except subprocess.TimeoutExpired:
+                return VerificationResult("unknown", {"reason": "subprocess timeout"})
+            out = res.read_text().strip() if res.exists() else ""
+
+        # check "unsafe" first: it also contains the substring "safe"
+        if out.startswith("unsafe"):
+            return VerificationResult("violated", {"raw": out})
+        if out.startswith("safe"):
+            return VerificationResult("verified", {"raw": out})
+        return VerificationResult("unknown", {"raw": out or "no result file"})
+
 
 
 class MILPBackend(VerificationBackend):
-    def verify(self, model: nn.Module, spec: PatchSpec) -> VerificationResult:
+    def verify(self,
+               model: nn.Module, 
+               spec: PatchSpec,
+               target: int) -> VerificationResult:
         # TODO: Encode network + ReLU constraints + patch bounds into MILP solver
         raise NotImplementedError("Connect MILP solver here")
 
@@ -102,13 +212,14 @@ class Verifier:
             self._instances[algorithm] = _BACKENDS[algorithm]()
         return self._instances[algorithm]
 
-    def verify(
+    def verify( 
         self,
         image: torch.Tensor,
         top_left: Coord,
         patch_size: Size,
         epsilon: float = 1.0,
         algorithm: AlgorithmName | str = "lirpa",
+        target:int,
     ) -> VerificationResult:
         spec = PatchSpec.from_patch(
             image=image.to(self.device),
@@ -116,9 +227,8 @@ class Verifier:
             patch_size=patch_size,
             epsilon=epsilon,
         )
-        backend = self._get_backend(algorithm)
-        with torch.no_grad():
-            return backend.verify(self.model, spec)
+        return self._get_backend(algorithm).verify(self.model, spec, target)
+
 
 
 def verify(
@@ -131,11 +241,8 @@ def verify(
     device: str | torch.device = "cpu",
 ) -> VerificationResult:
     """Convenience function matching the stateless call signature."""
-    v = Verifier(model=model, device=device)
-    return v.verify(
-        image=image,
-        top_left=top_left,
-        patch_size=patch_size,
-        epsilon=epsilon,
-        algorithm=algorithm,
+    return Verifier(model=model, device=device).verify(
+        image=image, target=target, top_left=top_left,
+        patch_size=patch_size, epsilon=epsilon, algorithm=algorithm,
     )
+
