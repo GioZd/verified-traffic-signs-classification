@@ -314,6 +314,7 @@ if __name__ == '__main__':
     EPOCHS: int = args.epochs
     LEARNING_RATE: float = args.lr
     ROBUSTNESS_LEVEL: int = args.robustness
+    DEVICE = torch.device(args.device) if args.device else None
 
     robustness_levels = {
         0:  'basic',
@@ -327,7 +328,8 @@ if __name__ == '__main__':
         ROBUSTNESS_LEVEL,
         epochs=EPOCHS,
         batch_size=BATCH_SIZE,
-        lr=LEARNING_RATE
+        lr=LEARNING_RATE,
+        device=DEVICE
     )
     tag = robustness_levels[ROBUSTNESS_LEVEL]
     os.makedirs('weights', exist_ok=True)
