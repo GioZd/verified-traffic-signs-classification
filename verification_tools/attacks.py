@@ -142,6 +142,18 @@ class PGDAttack(PatchAttack):
         targets = torch.full((R,), target, dtype=torch.long, device=x.device)
         best = float("inf")
 
+        # this should save computational resources, 
+        # because the attack isn't needed if the margin is
+        # negative from the beginning
+        # with torch.no_grad():
+        #     init_logits = model(x)
+        #     init_m = margin(init_logits, target)
+        #     best = min(best, float(init_m.min()))
+        #     init_bad = (init_logits.argmax(1) != target).nonzero().flatten()
+        #     for i in init_bad.tolist():
+        #         if _confirm(model, x[i], target):
+        #             return AttackResult(True, x[i].clone(), best, "pgd")
+
         with torch.enable_grad():
             for _ in range(self.steps + 1):
                 x = x.detach().requires_grad_(True)

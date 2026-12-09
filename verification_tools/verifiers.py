@@ -11,6 +11,8 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from auto_LiRPA import BoundedModule
+
 Coord = tuple[int, int]
 Size = tuple[int, int]
 AlgorithmName: TypeAlias = Literal["lirpa", "abcrown", "milp"]
@@ -84,19 +86,16 @@ class LiRPABackend(VerificationBackend):
         self.method = method
         self.iterations = iterations
         self.lr_alpha = lr_alpha
-        self._bounded: dict[int, object] = {}   # one BoundedModule per model, reused across images
+        self._bounded: dict[int, BoundedModule] = {}   # one BoundedModule per model, reused across images
 
     def _get_bounded(self, model: nn.Module, x: torch.Tensor):
-        
-        from auto_LiRPA import BoundedModule
-
         key = id(model)
 
         if key not in self._bounded:
             self._bounded[key] = BoundedModule(
                 model,
                 torch.zeros_like(x),
-                device=x.device,
+                device=str(x.device),
             )
 
         return self._bounded[key]    
@@ -137,7 +136,7 @@ class AlphaBetaCROWNBackend(VerificationBackend):
 
     @staticmethod
     def _write_vnnlib(path: Path, lb: torch.Tensor, ub: torch.Tensor, target: int, K: int) -> None:
-        lb, ub = lb.flatten().tolist(), ub.flatten().tolist()
+        lb, ub = lb.flatten().tolist(), ub.flatten().tolist() # type: ignore
         lines = [f"(declare-const X_{i} Real)" for i in range(len(lb))]
         lines += [f"(declare-const Y_{k} Real)" for k in range(K)]
         for i, (l, u) in enumerate(zip(lb, ub)):
@@ -215,11 +214,11 @@ class Verifier:
     def verify( 
         self,
         image: torch.Tensor,
+        target:int,
         top_left: Coord,
         patch_size: Size,
         epsilon: float = 1.0,
         algorithm: AlgorithmName | str = "lirpa",
-        target:int,
     ) -> VerificationResult:
         spec = PatchSpec.from_patch(
             image=image.to(self.device),
@@ -234,6 +233,7 @@ class Verifier:
 def verify(
     model: nn.Module,
     image: torch.Tensor,
+    target: int,
     top_left: Coord,
     patch_size: Size,
     epsilon: float = 1.0,

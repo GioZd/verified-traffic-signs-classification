@@ -25,6 +25,7 @@ R. Nguyen, G.Zedda (2026)
 """
 import argparse
 import glob
+import itertools
 import os
 from typing import Any, Literal
 
@@ -124,21 +125,33 @@ def artattack(model: nn.Module,
                   stride: tuple[int, int] = (4, 4),
                   top_left_px: tuple[int, int] = (16, 16),
                   bottom_right_px: tuple[int, int] = (47, 47)):
-    """Perform adversarial attacks over a range of patches for the same image."""
+    """Performs adversarial attacks over a range of patches for the same image."""
     H, W = x.shape[-2:]
-    if bottom_right_px[0] >= H or bottom_right_px[1] >= W:
-        raise IndexError(f"Highest pixel value for input x is {(H, W)},"
-                         f" got {bottom_right_px}.")
-    if not (0 <= top_left_px[0] < H or 0 <= top_left_px[1] < W):
-        raise IndexError(f"Highest pixel value for input x is {(H, W)}," 
-                         f" lowest is (0, 0), got {bottom_right_px}.")
-    if bottom_right_px[0] < top_left_px[0] or bottom_right_px[1] < top_left_px[1]:
-        raise ValueError(f"Highest pixel {bottom_right_px} must be" 
-                         f" higher or equal than lower pixel {top_left_px}.")
+    tly, tlx = top_left_px
+    bry, brx = bottom_right_px
+
+    if not (0 <= tly < H and 0 <= tlx < W):
+        raise IndexError(
+            f"top_left_px must be within"
+            f" [(0, 0), ({H - 1}, {W - 1})], got {top_left_px}."
+        )
+    if not (0 <= bry < H and 0 <= brx < W):
+        raise IndexError(
+            f"bottom_right_px must be within"
+            f" [(0, 0), ({H - 1}, {W - 1})], got {bottom_right_px}."
+        )
+    if bry < tly or brx < tlx:
+        raise ValueError(
+            f"bottom_right_px {bottom_right_px} must be >= top_left_px {top_left_px}."
+        )
+    if stride[0] <= 0 or stride[1] <= 0:
+        raise ValueError(f"stride must have positive entries, got {stride}.")
 
     tly, tlx = top_left_px
     bry, brx = bottom_right_px
-    for r, c in zip(range(tly, bry, stride[0]), range(tlx, brx, stride[1])):
+    rows = range(tly, bry + 1, stride[0])
+    cols = range(tlx, brx + 1, stride[1])
+    for r, c in itertools.product(rows, cols):
         spec = PatchSpec.from_patch(x, top_left=(r, c), patch_size=patch_size)
         attack_result = attacker(model, spec, target)
         if attack_result.success:
@@ -154,6 +167,7 @@ def compute_robustness(model_name: str,
                        bottom_right_px: tuple[int, int] = (47, 47),
                        device: torch.device | None = None,
                        **kwargs) -> dict[str, Any]:
+    """Performs adversarial attacks over a set of images"""
     my_device = device or get_default_device()
     PATH = os.path.join('weights', f"{model_name}.pt")
     model = CNN(num_classes=5)
@@ -167,7 +181,7 @@ def compute_robustness(model_name: str,
     elif attack=='pgd':
         attacker = PGDAttack(**kwargs)
     else:
-        raise ValueError(f"{str(attack)} non valid.")
+        raise ValueError(f"{str(attack)} non valid attack name.")
 
     correct_preds = 0
     correct_adversarial_preds = 0
@@ -176,33 +190,43 @@ def compute_robustness(model_name: str,
     pbar = tqdm.trange(total_samples, leave=True, dynamic_ncols=True)
     for i in pbar:
         x, label = testset[i]
+        assert label.ndim == 0, "label should be 0-dimensional (a number)"
         x = x.to(my_device)
-        targets = label.long().to(my_device)
+        target = label.long().to(my_device)
         logits: torch.Tensor = model(x.unsqueeze(0))
         pred = logits.argmax(dim=1)
-        correct_preds += (pred == targets).sum().item()
-        attack_result = artattack(model, x, int(pred), attacker,
+
+        is_cleanly_correct = (pred == target).item()
+        correct_preds += int(is_cleanly_correct)
+        if not is_cleanly_correct:
+            continue # skip when the model is already misclassified
+
+        attack_result = artattack(model, x, int(target.item()), attacker,
                                   patch_size=patch_size,
                                   stride=stride,
                                   top_left_px=top_left_px,
                                   bottom_right_px=bottom_right_px)
-        
+    
         if attack_result.success and attack_result.adversarial is not None:
             falsified_samples += 1
-            adv_logits: torch.Tensor = model(attack_result.adversarial.unsqueeze(0))
-            adv_pred = adv_logits.argmax(dim=1)
-            correct_adversarial_preds += (adv_pred == targets).sum().item()
+            # adv_logits: torch.Tensor = model(attack_result.adversarial.unsqueeze(0))
+            # adv_pred = adv_logits.argmax(dim=1)
+            # correct_adversarial_preds += (adv_pred == target).sum().item()
         else:
-            correct_adversarial_preds += (pred == targets).sum().item()
+            correct_adversarial_preds += 1 # (pred == target).sum().item()
 
     accuracy = correct_preds/total_samples
     adversarial_accuracy = correct_adversarial_preds/total_samples
+    conditioned_adversarial_accuracy = (
+        adversarial_accuracy/accuracy if accuracy > 0 else float('nan')
+    )
     falsification_rate = falsified_samples/total_samples
 
     return {
         'attack_type': attack,
         'accuracy': accuracy,
         'adversarial_accuracy': adversarial_accuracy,
+        'conditioned_adversarial_accuracy': conditioned_adversarial_accuracy,
         'falsification_rate': falsification_rate,
         'n_samples': total_samples
     } | kwargs
@@ -221,19 +245,24 @@ def outer_attack_loop(device: torch.device):
                                         top_left_px=(16,16),
                                         bottom_right_px=(47,47),
                                         device=device,
-                                        steps=20, restarts=12, rel_step=0.1)
+                                        steps=5, restarts=6, rel_step=0.2)
 
         print(f"Total number of samples attacked: {model_perf['n_samples']}")
         print(f"Standard Accuracy: {model_perf['accuracy']:.1%}")
         attacker_args = {
             k: v for k,v in model_perf.items() if k not in {
-                'accuracy', 'adversarial_accuracy', 'falsification_rate', 'n_samples'
+                'accuracy', 'adversarial_accuracy', 
+                'conditioned_adversarial_accuracy',
+                'falsification_rate', 'n_samples'
             }
         }
         print(f"Adversarial attack with parameters"
               f" {attacker_args}")
-        print(f"Adversarial Accuracy: {model_perf['adversarial_accuracy']:.1%}")
-        print(f"Falsification Rate: {model_perf['falsification_rate']:.1%}")
+        print(f"Adversarial Accuracy: {model_perf['adversarial_accuracy']:.1%}"
+              f" ({model_perf['conditioned_adversarial_accuracy']:.1%}" 
+              f" of Standard Accuracy)")
+        print(f"Falsification Rate: {model_perf['falsification_rate']:.1%}"
+              f" (rate of samples that turned a right prediction into a wrong one)")
 
         
 

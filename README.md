@@ -57,6 +57,7 @@ but outside the scope of the project;
 e.g., in PGDAttack it sets some starting point to some deterministic or edge values;
 - help with leveraging `torch` features that parallelize code neatly: 
   e.g., `pgd_patch_batch` in `scripts/training.py` is AI prototyped;
+- spot implementation mistakes: e.g., in `scripts/falsify.py` the verification loop was initially only over the diagonal but AI noticed it.
 - get topic advice: e.g., "Is x a good idea? Why x is better than y?";
 - augmented web search and documentation browsing: e.g., "Find traffic sign datasets suitable for [...]";
 - help with `git` and dependencies structures;
