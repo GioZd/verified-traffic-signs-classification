@@ -91,27 +91,20 @@ class LiRPABackend(VerificationBackend):
         self._bounded: dict[int, BoundedModule] = {}   # one BoundedModule per model, reused across images
 
     def _get_bounded(self, model: nn.Module, x: torch.Tensor):
-<<<<<<< HEAD
-        
-        from auto_LiRPA import BoundedModule
-=======
->>>>>>> 9a36443dbb2424148e127d5ebc269188fca6e945
         key = id(model)
         if key not in self._bounded:
-<<<<<<< HEAD
             opts = {}
-            if "alpha" in self.method: 
-                opts["optimize_bound_args"] = {"iteration": self.iterations, "lr_alpha": self.lr_alpha}
-
-                self._bounded[key]= BoundedModule(model, 
-                torch.zeros_like(x), bound_opts=opts, device=x.device)
-=======
+            if "alpha" in self.method:
+                opts["optimize_bound_args"] = {
+                    "iteration": self.iterations,
+                    "lr_alpha": self.lr_alpha,
+                }
             self._bounded[key] = BoundedModule(
                 model,
                 torch.zeros_like(x),
+                bound_opts=opts,
                 device=str(x.device),
             )
->>>>>>> 9a36443dbb2424148e127d5ebc269188fca6e945
 
         return self._bounded[key]    
 
@@ -153,16 +146,8 @@ class AlphaBetaCROWNBackend(VerificationBackend):
             raise FileNotFoundError("Set ABCROWN_DIR to alpha-beta-CROWN/complete_verifier")
 
     @staticmethod
-<<<<<<< HEAD
-    def _write_vnnlib(path: Path, lb: torch.Tensor, 
-                      ub: torch.Tensor, target: int, K: int) -> None:
-        
-        lb, ub = lb.flatten().tolist(), ub.flatten().tolist()
-
-=======
     def _write_vnnlib(path: Path, lb: torch.Tensor, ub: torch.Tensor, target: int, K: int) -> None:
-        lb, ub = lb.flatten().tolist(), ub.flatten().tolist() # type: ignore
->>>>>>> 9a36443dbb2424148e127d5ebc269188fca6e945
+        lb, ub = lb.flatten().tolist(), ub.flatten().tolist()
         lines = [f"(declare-const X_{i} Real)" for i in range(len(lb))]
         lines += [f"(declare-const Y_{k} Real)" for k in range(K)]
 
@@ -483,16 +468,12 @@ class Verifier:
     def verify( 
         self,
         image: torch.Tensor,
-        target:int,
         top_left: Coord,
         patch_size: Size,
         epsilon: float = 1.0,
         algorithm: AlgorithmName | str = "lirpa",
-<<<<<<< HEAD
         *,
         target: int,
-=======
->>>>>>> 9a36443dbb2424148e127d5ebc269188fca6e945
     ) -> VerificationResult:
         spec = PatchSpec.from_patch(
             image=image.to(self.device),
@@ -507,7 +488,6 @@ class Verifier:
 def verify(
     model: nn.Module,
     image: torch.Tensor,
-    target: int,
     top_left: Coord,
     patch_size: Size,
     epsilon: float = 1.0,
