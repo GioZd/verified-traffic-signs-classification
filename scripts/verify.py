@@ -1,63 +1,151 @@
-import glob
-import os
-from typing import Literal
+import argparse 
+import itertools 
+import os 
 
 import torch
+import tqdm
+from torch import nn
 from torchvision.transforms import v2
 
-from cnn_tools import (
-    ImageDataset,
-    ImgAnnotations,
-    get_labels_from_annotations
-)
+from cnn_tools import CNN  
+from verification_tools import PGDAttack, Verifier
+from verification_tools.verifiers import (AlphaBetaCROWNBackend, LiRPABackend, MILPBackend, register_backend)
 
-from verification_tools import Verifier
+from falsify import artattack, categorize_signs, get_dataset, get_default_device
 
-def categorize_signs(lab) -> int:
-    """For the BelgiumTSC dataset, this function aggregates:
-    - 0-16 -> 0: danger signs.
-    - 17-21, 44, 60-61 -> 1: yield signs (stop, yield and others).
-    - 22-32, 40-43 -> 2: prohibitions.
-    - 33-39 -> 3: obligations.
-    - 45-59 -> 4: indications.
-    - -1 for anything else.
-    """
-    lab = int(lab)
-    if lab in {0, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}:
-        return 0
-    elif lab in {17,18,19,20,21,44,60,61}:
-        return 1
-    elif lab in {22,23,24,25,26,27,28,29,30,31,32,40,41,42,43}:
-        return 2
-    elif lab in {33,34,35,36,37,38,39}:
-        return 3
-    elif lab in {45,46,47,48,49,50,51,52,53,54,55,56,57,58,59}:
-        return 4
-    else:
-        return -1
 
-def get_dataset(which: Literal['Training', 'Testing'] = 'Training', **kwargs) -> ImageDataset:
-    csv_paths = glob.glob(
-        os.path.join('data', which, '*', '*.csv')
-    )
-    ppm_paths = glob.glob(
-        os.path.join('data', which, '*', '*.ppm')
-    )
-    img_annotations = ImgAnnotations(*csv_paths, delimiter=';')
-    agg_rule = kwargs.get('agg_rule', lambda x: int(x))
-    labels = get_labels_from_annotations(
-        ppm_paths, img_annotations, agg_rule=agg_rule
-    )
-    crop_transformation = v2.Compose([
-        v2.ToImage(),
-        v2.Resize((64, 64), antialias=True, interpolation='bilinear'),
-        v2.ToDtype(torch.float32, scale=True)
-    ])
-    dataset = ImageDataset(ppm_paths, labels, transform=crop_transformation)
-    return dataset
 
+
+"""
+Formally verify the model against path perturbations using same patch grid as falsify.py
+
+For every test image the model: 
+ falsified: an attack or (a verifier) finds a patch that changes the prediction; 
+ verified: proved 
+ timeout: neither 
+
+Rates are over the test samples. 
+"""
+
+
+def parse_arguments():
+    """Enriches the script with verification options."""
+    parser = argparse.ArgumentParser(description="Verify the models on the test set.")
+    parser.add_argument("--device", type=str, default=None,
+                        help="Target device (e.g., 'cpu', 'cuda'). Auto-detected if omitted.")
+    parser.add_argument("--algorithms", type=str, nargs="+", default=["lirpa"],
+                        choices=["lirpa", "milp", "abcrown"],
+                        help="Verifiers, tried in this order until one decides a patch.")
+    parser.add_argument("--milp-timeout", type=float, default=10.0, help="Seconds per patch for MILP.")
+    parser.add_argument("--limit", type=int, default=None, help="Only the first N test images (trial run).")
+   
+    return parser.parse_args()
+
+
+def artverify(verifier: Verifier, 
+              x: torch.Tensor, 
+              target: int,
+              algorithms: list[str],
+              patch_size: tuple[int, int] = (4, 4),
+              stride: tuple[int, int] = (4, 4),
+              top_left_px: tuple[int, int] = (16, 16),
+              bottom_right_px: tuple[int, int] = (47, 47),
+              epsilon: float = 1.0) -> str:
+ 
+    rows = range(top_left_px[0], bottom_right_px[0] + 1, stride[0])
+    cols = range(top_left_px[1], bottom_right_px[1] + 1, stride[1])
+
+    for r, c in itertools.product(rows, cols):
+        for algorithm in algorithms:
+            status = verifier.verify(
+                x, (r, c), patch_size, epsilon, algorithm, target=target
+            ).status
+            if status != "unknown":
+                break
+        if status == "violated":
+            return "falsified"
+        if status == "unknown":
+            return "timeout"
+    return "verified"
+
+
+
+def compute_verification(model_name: str,
+                         algorithms: list[str],
+                         patch_size: tuple[int, int] = (4, 4),
+                         stride: tuple[int, int] = (4, 4),
+                         top_left_px: tuple[int, int] = (16, 16),
+                         bottom_right_px: tuple[int, int] = (47, 47),
+                         device: torch.device | None = None,
+                         limit: int | None = None,
+                         milp_timeout: float = 10.0,
+                         **kwargs) -> dict[str, float]:
+
+    
+    my_device = device or get_default_device()
+    model = CNN(num_classes=5)
+    model.load_state_dict(torch.load(os.path.join('weights', f"{model_name}.pt"),
+                                     weights_only=True, map_location='cpu'))
+    model.to(my_device)
+    model.eval()
+    testset = get_dataset('Testing', agg_rule=categorize_signs)
+
+    register_backend("lirpa", lambda: LiRPABackend())
+    register_backend("milp", lambda: MILPBackend(timeout=milp_timeout))
+    verifier = Verifier(model, device=my_device)
+    attacker = PGDAttack(**kwargs)
+    grid = dict(patch_size=patch_size, stride=stride,
+                top_left_px=top_left_px, bottom_right_px=bottom_right_px)
+
+    outcomes = {'correct': 0, 'falsified': 0, 'verified': 0, 'timeout': 0}
+    total_samples = min(len(testset), limit) if limit else len(testset)
+    for i in tqdm.trange(total_samples, leave=True, dynamic_ncols=True):
+        x, label = testset[i]
+        x = x.to(my_device)
+        target = int(label)
+        if model(x.unsqueeze(0)).argmax(dim=1).item() != target:
+            continue  # skip when the model is already misclassified
+        outcomes['correct'] += 1
+
+        if artattack(model, x, target, attacker, **grid).success:
+            outcomes['falsified'] += 1
+        else:
+            outcomes[artverify(verifier, x, target, algorithms, **grid)] += 1
+
+    return {
+        'accuracy': outcomes['correct'] / total_samples,
+        'falsification_rate': outcomes['falsified'] / total_samples,
+        'verification_rate': outcomes['verified'] / total_samples,
+        'timeout_rate': outcomes['timeout'] / total_samples,
+        'n_samples': total_samples }
+
+
+def outer_verification_loop(device: torch.device, algorithms: list[str],
+                            limit: int | None, milp_timeout: float):
+    for name in ['belgium_tsc_64x64_basic',
+                 'belgium_tsc_64x64_augmented',
+                 'belgium_tsc_64x64_adversarial']:
+        print("===========================")
+        print(f"Verifying model {name} with {algorithms}...")
+        perf = compute_verification(model_name=name,
+                                    algorithms=algorithms,
+                                    patch_size=(4, 4),
+                                    stride=(4, 4),
+                                    top_left_px=(16, 16),
+                                    bottom_right_px=(47, 47),
+                                    device=device,
+                                    limit=limit,
+                                    milp_timeout=milp_timeout,
+                                    steps=5, restarts=6, rel_step=0.2)
+
+        print(f"Total number of samples: {perf['n_samples']}")
+        print(f"Clean Accuracy:     {perf['accuracy']:.1%}")
+        print(f"Falsification Rate: {perf['falsification_rate']:.1%}")
+        print(f"Verification Rate:  {perf['verification_rate']:.1%}")
+        print(f"Timeout Rate:       {perf['timeout_rate']:.1%}")
 
 
 if __name__ == '__main__':
-    ...
-
+    args = parse_arguments()
+    DEVICE = torch.device(args.device) if args.device else get_default_device()
+    outer_verification_loop(DEVICE, args.algorithms, args.limit, args.milp_timeout)
