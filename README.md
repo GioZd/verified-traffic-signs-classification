@@ -41,7 +41,6 @@ Gemini (Auto) was used limited to the following purposes:
 - extended web seach and documentation browsing;
 - help with leveraging torch features that parallelize code neatly: e.g., `pgd_patch_batch` in `scripts/training.py` is AI prototyped;
 - some help with `auto-LiRPA` related code in `verifiers.py`;
-- help with `MILPBackend` or `AlphaBetaCROWNBackend` that in practice were not used (we kept them in case of future project expansion);
 - help with git and dependencies management;
 - very minimal LaTeX help (spacing and font size).
 
