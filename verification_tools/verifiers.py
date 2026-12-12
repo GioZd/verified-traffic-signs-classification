@@ -99,12 +99,12 @@ class LiRPABackend(VerificationBackend):
                     "iteration": self.iterations,
                     "lr_alpha": self.lr_alpha,
                 }
-            self._bounded[key] = BoundedModule(
-                model,
-                torch.zeros_like(x),
-                bound_opts=opts,
-                device=str(x.device),
-            )
+            
+            private = copy.deepcopy(model).eval()
+            bm = BoundedModule(private, torch.zeros_like(x), bound_opts=opts, device=str(x.device))
+            bm.eval() 
+            model.eval()
+            self._bounded[key] = bm
 
         return self._bounded[key]    
 
@@ -133,6 +133,9 @@ class LiRPABackend(VerificationBackend):
             status="verified" if worst > 0 else "unknown",
             details={"method": self.method, "worst_margin_lb": worst},
         )
+
+
+    
 
 class AlphaBetaCROWNBackend(VerificationBackend):
     def __init__(self, timeout: float = 60.0, device: str = "cpu", 
@@ -191,13 +194,9 @@ class AlphaBetaCROWNBackend(VerificationBackend):
 
 
 
-class MILPBackend(VerificationBackend):
-    """
-    Exact MILP formulation built by auto_LiRPA and solved by Gurobi.
 
-    alpha-CROWN is used to obtain intermediate activation bounds; these
-    bounds are then used when auto_LiRPA constructs the MIP formulation.
-    """
+class MILPBackend(VerificationBackend):
+
     def __init__(self, timeout: float = 300.0, tol: float = 1e-6) -> None:
 
         self.timeout = timeout  # total budget for one image 
