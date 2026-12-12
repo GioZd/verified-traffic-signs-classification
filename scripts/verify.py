@@ -37,7 +37,7 @@ def parse_arguments():
                         choices=["lirpa", "milp", "abcrown"],
                         help="Verifiers, tried in this order until one decides a patch.")
     parser.add_argument("--milp-timeout", type=float, default=10.0, help="Seconds per patch for MILP.")
-    parser.add_argument("--limit", type=int, default=None, help="Only the first N test images (trial run).")
+    parser.add_argument("--limit", type=int, default=100, help="Only the first N test images (default: 100).")
    
     return parser.parse_args()
 
