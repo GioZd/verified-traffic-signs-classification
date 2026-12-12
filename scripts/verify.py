@@ -21,7 +21,7 @@ from verification_tools import (
     VerificationResult,
     register_backend,
     LiRPABackend,
-    # MILPBackend
+    MILPBackend
 )
 
 from falsify import artattack, categorize_signs, get_dataset, get_default_device
@@ -107,6 +107,7 @@ def artverify(verifier: Verifier,
                     algorithm='lirpa',
                     method='CROWN'
                 ).status
+                acrown_status = "unknown" # dummy assignment
                 if crown_status == "unknown":
                     spec = PatchSpec.from_patch(x, top_left=(inner_r, inner_c), 
                                                 patch_size=patch_size, epsilon=epsilon)
@@ -125,7 +126,16 @@ def artverify(verifier: Verifier,
                         iterations = 5,
                         lr_alpha = 0.2
                     ).status
-                    if acrown_status != "verified":
+
+                if crown_status == "unknown" and acrown_status != "verified":
+                    milp_status = verifier.verify(
+                        x, target,
+                        (inner_r, inner_c), patch_size,
+                        algorithm='milp'
+                    ).status
+                    if milp_status == 'violated':
+                        return "falsified"
+                    if milp_status == 'unknown':
                         final_status = "timeout"
 
     return final_status
@@ -153,7 +163,7 @@ def compute_verification(model_name: str,
                          bottom_right_px: tuple[int, int] = (47, 47),
                          device: torch.device | None = None,
                          limit: int | None = None,
-                         # milp_timeout: float = 10.0,
+                         milp_timeout: float = 1.5,
                          **kwargs) -> dict[str, Any]:
 
     
@@ -168,7 +178,7 @@ def compute_verification(model_name: str,
     testset = get_dataset('Testing', agg_rule=categorize_signs)
 
     register_backend("lirpa", lambda **kw: LiRPABackend(**kw))
-    # register_backend("milp", lambda: MILPBackend(timeout=milp_timeout))
+    register_backend("milp", lambda: MILPBackend(timeout=milp_timeout))
     verifier = Verifier(vmodel, device=my_device)
     # attacker = PGDAttack(**kwargs)
     # grid = dict(patch_size=patch_size, stride=stride,
@@ -223,8 +233,8 @@ def outer_verification_loop(device: torch.device, algorithms: list[str],
                                     top_left_px=(16, 16),
                                     bottom_right_px=(47, 47),
                                     device=device,
-                                    limit=limit)
-                                    # milp_timeout=milp_timeout,
+                                    limit=limit,
+                                    milp_timeout=milp_timeout)
                                     # steps=5, restarts=6, rel_step=0.2)
 
         n = perf['n_samples']
