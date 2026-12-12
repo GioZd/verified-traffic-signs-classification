@@ -76,6 +76,7 @@ class RandomSearchAttack(PatchAttack):
         return AttackResult(False, None, best_margin, "random")
     
 
+# NOT USED
 class MarginPGDAttack(PatchAttack):
     """Signed-gradient descent on the margin, projected onto [lb, ub].
     The step is relative to the box width, so it works for any epsilon.

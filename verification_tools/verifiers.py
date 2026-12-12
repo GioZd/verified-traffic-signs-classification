@@ -77,6 +77,7 @@ def _margin_matrix(target: int, num_classes: int, device) -> torch.Tensor:
     C[0, rows, others] = -1.0
     return C
 
+
 class LiRPABackend(VerificationBackend):
     """Incomplete verifier: 'verified' or 'unknown', never 'violated' (leave that to the attacks).
     method: 'CROWN' (fast), 'alpha-CROWN' (tighter, optimizes slopes with gradients)."""
@@ -88,32 +89,21 @@ class LiRPABackend(VerificationBackend):
         self.method = method
         self.iterations = iterations
         self.lr_alpha = lr_alpha
-        self._bounded: dict[int, BoundedModule] = {}   # one BoundedModule per model, reused across images
+        self._bounded: dict[int, BoundedModule] = {}  # one BoundedModule per model, reused across images
 
     def _get_bounded(self, model: nn.Module, x: torch.Tensor):
         key = id(model)
         if key not in self._bounded:
-            opts = {}
-            if "alpha" in self.method:
-                opts["optimize_bound_args"] = {
-                    "iteration": self.iterations,
-                    "lr_alpha": self.lr_alpha,
-                }
             self._bounded[key] = BoundedModule(
                 model,
                 torch.zeros_like(x),
-                bound_opts=opts,
                 device=str(x.device),
             )
-
         return self._bounded[key]    
 
-
     def verify(self, model: nn.Module, spec: PatchSpec, target: int) -> VerificationResult:
-        
         from auto_LiRPA import BoundedTensor
         from auto_LiRPA.perturbations import PerturbationLpNorm
-
         lb, ub = spec.lb, spec.ub
         if lb.ndim == 3:
             lb, ub = lb.unsqueeze(0), ub.unsqueeze(0)
@@ -127,13 +117,15 @@ class LiRPABackend(VerificationBackend):
         ptb = PerturbationLpNorm(norm=float("inf"), x_L=lb, x_U=ub)
         bx = BoundedTensor(x, ptb)
         margin_lb, _ = bm.compute_bounds(x=(bx,), C=C, method=self.method)  # (1, K-1)
-        worst = float(margin_lb.min())
+        worst = float(margin_lb.min().item())
 
         return VerificationResult(
             status="verified" if worst > 0 else "unknown",
             details={"method": self.method, "worst_margin_lb": worst},
         )
 
+
+# NOT USED
 class AlphaBetaCROWNBackend(VerificationBackend):
     def __init__(self, timeout: float = 60.0, device: str = "cpu", 
                  abcrown_dir: str | None = None) -> None:
@@ -146,8 +138,11 @@ class AlphaBetaCROWNBackend(VerificationBackend):
             raise FileNotFoundError("Set ABCROWN_DIR to alpha-beta-CROWN/complete_verifier")
 
     @staticmethod
-    def _write_vnnlib(path: Path, lb: torch.Tensor, ub: torch.Tensor, target: int, K: int) -> None:
-        lb, ub = lb.flatten().tolist(), ub.flatten().tolist()
+    def _write_vnnlib(path: Path, lb: torch.Tensor, 
+                      ub: torch.Tensor, target: int, K: int) -> None:
+        
+        lb, ub = lb.flatten().tolist(), ub.flatten().tolist() # type: ignore
+
         lines = [f"(declare-const X_{i} Real)" for i in range(len(lb))]
         lines += [f"(declare-const Y_{k} Real)" for k in range(K)]
 
@@ -442,7 +437,7 @@ class MILPBackend(VerificationBackend):
 
 _BACKENDS: dict[str, Callable[[], VerificationBackend]] = {
     "lirpa": LiRPABackend,
-    "abcrown": AlphaBetaCROWNBackend,
+    # "abcrown": AlphaBetaCROWNBackend,
     "milp": MILPBackend,
 }
 
@@ -458,22 +453,22 @@ class Verifier:
         self.device = torch.device(device)
         self._instances: dict[str, VerificationBackend] = {}
 
-    def _get_backend(self, algorithm: str) -> VerificationBackend:
+    def _get_backend(self, algorithm: str, **kwargs) -> VerificationBackend:
         if algorithm not in _BACKENDS:
             raise ValueError(f"Unknown algorithm {algorithm!r}. Available: {list(_BACKENDS)}")
         if algorithm not in self._instances:
-            self._instances[algorithm] = _BACKENDS[algorithm]()
+            self._instances[algorithm] = _BACKENDS[algorithm](**kwargs)
         return self._instances[algorithm]
 
     def verify( 
         self,
         image: torch.Tensor,
+        target:int,
         top_left: Coord,
         patch_size: Size,
         epsilon: float = 1.0,
         algorithm: AlgorithmName | str = "lirpa",
-        *,
-        target: int,
+        **kwargs
     ) -> VerificationResult:
         spec = PatchSpec.from_patch(
             image=image.to(self.device),
@@ -481,20 +476,19 @@ class Verifier:
             patch_size=patch_size,
             epsilon=epsilon,
         )
-        return self._get_backend(algorithm).verify(self.model, spec, target)
+        return self._get_backend(algorithm, **kwargs).verify(self.model, spec, target)
 
 
 
 def verify(
     model: nn.Module,
     image: torch.Tensor,
+    target: int,
     top_left: Coord,
     patch_size: Size,
     epsilon: float = 1.0,
     algorithm: AlgorithmName | str = "lirpa",
-    device: str | torch.device = "cpu",
-    *,
-    target: int,
+    device: str | torch.device = "cpu"
 ) -> VerificationResult:
     """Convenience function matching the stateless call signature."""
     return Verifier(model=model, device=device).verify(

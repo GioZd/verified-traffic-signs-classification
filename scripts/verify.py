@@ -1,4 +1,5 @@
 import argparse 
+import copy
 import itertools 
 import os 
 
@@ -8,12 +9,15 @@ from torch import nn
 from torchvision.transforms import v2
 
 from cnn_tools import CNN  
-from verification_tools import PGDAttack, Verifier
-from verification_tools.verifiers import (AlphaBetaCROWNBackend, LiRPABackend, MILPBackend, register_backend)
+from verification_tools import (
+    PGDAttack, 
+    Verifier,
+    register_backend,
+    LiRPABackend,
+    MILPBackend
+)
 
 from falsify import artattack, categorize_signs, get_dataset, get_default_device
-
-
 
 
 """
@@ -27,7 +31,6 @@ For every test image the model:
 Rates are over the test samples. 
 """
 
-
 def parse_arguments():
     """Enriches the script with verification options."""
     parser = argparse.ArgumentParser(description="Verify the models on the test set.")
@@ -36,10 +39,18 @@ def parse_arguments():
     parser.add_argument("--algorithms", type=str, nargs="+", default=["lirpa"],
                         choices=["lirpa", "milp", "abcrown"],
                         help="Verifiers, tried in this order until one decides a patch.")
-    parser.add_argument("--milp-timeout", type=float, default=10.0, help="Seconds per patch for MILP.")
+    parser.add_argument("--milp-timeout", type=float, default=1.0, help="Seconds per patch for MILP.")
     parser.add_argument("--limit", type=int, default=None, help="Only the first N test images (trial run).")
    
     return parser.parse_args()
+
+
+def replace_dropout_with_identity(module: nn.Module) -> None:
+  for name, child in module.named_children():
+    if isinstance(child, nn.Dropout):
+      setattr(module, name, nn.Identity())
+    else:
+      replace_dropout_with_identity(child)
 
 
 def artverify(verifier: Verifier, 
@@ -58,7 +69,7 @@ def artverify(verifier: Verifier,
     for r, c in itertools.product(rows, cols):
         for algorithm in algorithms:
             status = verifier.verify(
-                x, (r, c), patch_size, epsilon, algorithm, target=target
+                x, target, (r, c), patch_size, epsilon, algorithm
             ).status
             if status != "unknown":
                 break
@@ -86,13 +97,15 @@ def compute_verification(model_name: str,
     model = CNN(num_classes=5)
     model.load_state_dict(torch.load(os.path.join('weights', f"{model_name}.pt"),
                                      weights_only=True, map_location='cpu'))
-    model.to(my_device)
-    model.eval()
+    vmodel = copy.deepcopy(model)
+    replace_dropout_with_identity(vmodel)
+    vmodel.eval()
+    vmodel.to(my_device)
     testset = get_dataset('Testing', agg_rule=categorize_signs)
 
     register_backend("lirpa", lambda: LiRPABackend())
     register_backend("milp", lambda: MILPBackend(timeout=milp_timeout))
-    verifier = Verifier(model, device=my_device)
+    verifier = Verifier(vmodel, device=my_device)
     attacker = PGDAttack(**kwargs)
     grid = dict(patch_size=patch_size, stride=stride,
                 top_left_px=top_left_px, bottom_right_px=bottom_right_px)
@@ -103,11 +116,11 @@ def compute_verification(model_name: str,
         x, label = testset[i]
         x = x.to(my_device)
         target = int(label)
-        if model(x.unsqueeze(0)).argmax(dim=1).item() != target:
+        if vmodel(x.unsqueeze(0)).argmax(dim=1).item() != target:
             continue  # skip when the model is already misclassified
         outcomes['correct'] += 1
 
-        if artattack(model, x, target, attacker, **grid).success:
+        if artattack(vmodel, x, target, attacker, **grid).success:
             outcomes['falsified'] += 1
         else:
             outcomes[artverify(verifier, x, target, algorithms, **grid)] += 1
