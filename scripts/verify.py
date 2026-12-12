@@ -1,7 +1,12 @@
 import argparse 
 import copy
+import datetime as dt
 import itertools 
+import json
 import os 
+import time
+from collections.abc import Callable
+from typing import Any
 
 import torch
 import tqdm
@@ -10,11 +15,13 @@ from torchvision.transforms import v2
 
 from cnn_tools import CNN  
 from verification_tools import (
+    PatchSpec,
     PGDAttack, 
     Verifier,
+    VerificationResult,
     register_backend,
     LiRPABackend,
-    MILPBackend
+    # MILPBackend
 )
 
 from falsify import artattack, categorize_signs, get_dataset, get_default_device
@@ -52,45 +59,102 @@ def replace_dropout_with_identity(module: nn.Module) -> None:
     else:
       replace_dropout_with_identity(child)
 
+def return_elapsed(func):
+    def wrapper(*args, **kwargs):
+        t0 = time.perf_counter()
+        result = func(*args, **kwargs)
+        t1 = time.perf_counter()
+        return result, t1-t0
+    return wrapper
 
+@return_elapsed
 def artverify(verifier: Verifier, 
               x: torch.Tensor, 
               target: int,
-              algorithms: list[str],
+              # algorithms: list[str],
               patch_size: tuple[int, int] = (4, 4),
-              stride: tuple[int, int] = (4, 4),
+              # stride: tuple[int, int] = (4, 4),
               top_left_px: tuple[int, int] = (16, 16),
               bottom_right_px: tuple[int, int] = (47, 47),
               epsilon: float = 1.0) -> str:
- 
-    rows = range(top_left_px[0], bottom_right_px[0] + 1, stride[0])
-    cols = range(top_left_px[1], bottom_right_px[1] + 1, stride[1])
 
-    for r, c in itertools.product(rows, cols):
-        for algorithm in algorithms:
-            status = verifier.verify(
-                x, target, (r, c), patch_size, epsilon, algorithm
-            ).status
-            if status != "unknown":
-                break
-        if status == "violated":
-            return "falsified"
-        if status == "unknown":
-            return "timeout"
-    return "verified"
+    ph, pw = patch_size
+
+    weak_attacker = PGDAttack(steps=1, restarts=6, rel_step=1.0)
+    strong_attacker = PGDAttack(steps=6, restarts=12, rel_step=0.2)
+    
+    coarse_rows = range(top_left_px[0], bottom_right_px[0] + 1, 2*ph)
+    coarse_cols = range(top_left_px[1], bottom_right_px[1] + 1, 2*pw)
+    final_status = "verified"
+    for r, c in itertools.product(coarse_rows, coarse_cols): 
+        coarse_status = verifier.verify(
+            x, target,
+            (r, c), (2*ph, 2*pw),
+            algorithm='lirpa',
+            method='CROWN-IBP'
+        ).status
+        if coarse_status != "verified":
+            sub_patches = [
+                (r, c),
+                (r, c + pw),
+                (r + ph, c),
+                (r + ph, c + pw),
+            ]
+            for inner_r, inner_c in sub_patches:
+                crown_status = verifier.verify(
+                    x, target,
+                    (inner_r, inner_c), patch_size,
+                    algorithm='lirpa',
+                    method='CROWN'
+                ).status
+                if crown_status == "unknown":
+                    spec = PatchSpec.from_patch(x, top_left=(inner_r, inner_c), 
+                                                patch_size=patch_size, epsilon=epsilon)
+                    weak_attack = weak_attacker(verifier.model, spec, target)  
+                    if weak_attack.success:
+                        return "falsified"
+                    strong_attack = strong_attacker(verifier.model, spec, target)
+                    if strong_attack.success:
+                        return "falsified"
+
+                    acrown_status = verifier.verify(
+                        x, target,
+                        (inner_r, inner_c), patch_size,
+                        algorithm='lirpa',
+                        method='alpha-CROWN',
+                        iterations = 5,
+                        lr_alpha = 0.2
+                    ).status
+                    if acrown_status != "verified":
+                        final_status = "timeout"
+
+    return final_status
+                        
+
+    #     for algorithm in "algorithms":
+    #         status = verifier.verify(
+    #             x, target, (r, c), patch_size, epsilon, algorithm
+    #         ).status
+    #         if status != "unknown":
+    #             break
+    #     if status == "violated":
+    #         return "falsified"
+    #     if status == "unknown":
+    #         return "timeout"
+    # return "verified"
 
 
 
 def compute_verification(model_name: str,
-                         algorithms: list[str],
-                         patch_size: tuple[int, int] = (4, 4),
-                         stride: tuple[int, int] = (4, 4),
+                         # algorithms: list[str],
+                         patch_size: tuple[int, int] = (8, 8),
+                         # stride: tuple[int, int] = (8, 8),
                          top_left_px: tuple[int, int] = (16, 16),
                          bottom_right_px: tuple[int, int] = (47, 47),
                          device: torch.device | None = None,
                          limit: int | None = None,
-                         milp_timeout: float = 10.0,
-                         **kwargs) -> dict[str, float]:
+                         # milp_timeout: float = 10.0,
+                         **kwargs) -> dict[str, Any]:
 
     
     my_device = device or get_default_device()
@@ -103,39 +167,51 @@ def compute_verification(model_name: str,
     vmodel.to(my_device)
     testset = get_dataset('Testing', agg_rule=categorize_signs)
 
-    register_backend("lirpa", lambda: LiRPABackend())
-    register_backend("milp", lambda: MILPBackend(timeout=milp_timeout))
+    register_backend("lirpa", lambda **kw: LiRPABackend(**kw))
+    # register_backend("milp", lambda: MILPBackend(timeout=milp_timeout))
     verifier = Verifier(vmodel, device=my_device)
-    attacker = PGDAttack(**kwargs)
-    grid = dict(patch_size=patch_size, stride=stride,
-                top_left_px=top_left_px, bottom_right_px=bottom_right_px)
+    # attacker = PGDAttack(**kwargs)
+    # grid = dict(patch_size=patch_size, stride=stride,
+    #             top_left_px=top_left_px, bottom_right_px=bottom_right_px)
 
     outcomes = {'correct': 0, 'falsified': 0, 'verified': 0, 'timeout': 0}
+    insights = {
+        'id': [], 
+        'true_label': [], 
+        'predicted_label': [], 
+        'i_verified': [],
+        'i_falsified': [],
+        'i_timeout': [],
+        'i_elapsed_time': []
+    }
     total_samples = min(len(testset), limit) if limit else len(testset)
     for i in tqdm.trange(total_samples, leave=True, dynamic_ncols=True):
         x, label = testset[i]
         x = x.to(my_device)
         target = int(label)
-        if vmodel(x.unsqueeze(0)).argmax(dim=1).item() != target:
+        predicted = vmodel(x.unsqueeze(0)).argmax(dim=1).item()
+        if predicted != target:
             continue  # skip when the model is already misclassified
         outcomes['correct'] += 1
+        result, elapsed = artverify(verifier, x, target, 
+                           patch_size, top_left_px, bottom_right_px)
+        outcomes[result] += 1
 
-        if artattack(vmodel, x, target, attacker, **grid).success:
-            outcomes['falsified'] += 1
-        else:
-            outcomes[artverify(verifier, x, target, algorithms, **grid)] += 1
+        insights['id'].append(i)
+        insights['true_label'].append(target)
+        insights['predicted_label'].append(predicted)
+        insights['i_verified'].append(result == 'verified')
+        insights['i_falsified'].append(result == 'falsified')
+        insights['i_timeout'].append(result == 'timeout')
+        insights['i_elapsed_time'].append(elapsed)
 
-    return {
-        'accuracy': outcomes['correct'] / total_samples,
-        'falsification_rate': outcomes['falsified'] / total_samples,
-        'verification_rate': outcomes['verified'] / total_samples,
-        'timeout_rate': outcomes['timeout'] / total_samples,
-        'n_samples': total_samples }
+    return outcomes | {'n_samples': total_samples } | insights
 
 
 def outer_verification_loop(device: torch.device, algorithms: list[str],
                             limit: int | None, milp_timeout: float):
-    for name in ['belgium_tsc_64x64_basic',
+    all_results: dict[str, Any] = {}
+    for name in [# 'belgium_tsc_64x64_basic',
                  'belgium_tsc_64x64_augmented',
                  'belgium_tsc_64x64_adversarial']:
         print("===========================")
@@ -143,19 +219,27 @@ def outer_verification_loop(device: torch.device, algorithms: list[str],
         perf = compute_verification(model_name=name,
                                     algorithms=algorithms,
                                     patch_size=(4, 4),
-                                    stride=(4, 4),
+                                    # stride=(4, 4),
                                     top_left_px=(16, 16),
                                     bottom_right_px=(47, 47),
                                     device=device,
-                                    limit=limit,
-                                    milp_timeout=milp_timeout,
-                                    steps=5, restarts=6, rel_step=0.2)
+                                    limit=limit)
+                                    # milp_timeout=milp_timeout,
+                                    # steps=5, restarts=6, rel_step=0.2)
 
+        n = perf['n_samples']
         print(f"Total number of samples: {perf['n_samples']}")
-        print(f"Clean Accuracy:     {perf['accuracy']:.1%}")
-        print(f"Falsification Rate: {perf['falsification_rate']:.1%}")
-        print(f"Verification Rate:  {perf['verification_rate']:.1%}")
-        print(f"Timeout Rate:       {perf['timeout_rate']:.1%}")
+        print(f"Correct:        {perf['correct']} ({perf['correct']/n:.1%})")
+        print(f"Falsified:      {perf['falsified']} ({perf['falsified']/n:.1%})")
+        print(f"Verificated:    {perf['verified']} ({perf['verified']/n:.1%})")
+        print(f"Timeout:        {perf['timeout']} ({perf['timeout']/n:.1%})")
+
+        all_results[name] = perf
+
+    timestamp = timestamp = dt.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    os.makedirs('logs', exist_ok=True)
+    with open(os.path.join('logs', f"verification-run-{timestamp}.json"), 'w') as f:
+        json.dump(all_results, f, indent=2)
 
 
 if __name__ == '__main__':

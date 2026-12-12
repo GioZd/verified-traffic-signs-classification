@@ -1,9 +1,10 @@
 from .verifiers import (
     PatchSpec, 
+    VerificationResult,
     Verifier,
     # AlphaBetaCROWNBackend,
     LiRPABackend,
-    MILPBackend,
+    # MILPBackend,
     register_backend
 )
 from .attacks import PatchAttack, RandomSearchAttack, PGDAttack, margin
@@ -14,9 +15,10 @@ __all__ = [
     'RandomSearchAttack',
     'PGDAttack',
     'margin',
+    'VerificationResult',
     'Verifier',
     # 'AlphaBetaCROWNBackend',
     'LiRPABackend',
-    'MILPBackend',
+    # 'MILPBackend',
     'register_backend'
 ]

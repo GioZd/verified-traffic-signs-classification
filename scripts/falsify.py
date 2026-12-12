@@ -93,13 +93,14 @@ def categorize_signs(lab) -> int:
     else:
         return -1
 
+
 def get_dataset(which: Literal['Training', 'Testing'] = 'Training', **kwargs) -> ImageDataset:
-    csv_paths = glob.glob(
+    csv_paths = sorted(glob.glob(
         os.path.join('data', which, '*', '*.csv')
-    )
-    ppm_paths = glob.glob(
+    ))
+    ppm_paths = sorted(glob.glob(
         os.path.join('data', which, '*', '*.ppm')
-    )
+    ))
     img_annotations = ImgAnnotations(*csv_paths, delimiter=';')
     agg_rule = kwargs.get('agg_rule', lambda x: int(x))
     labels = get_labels_from_annotations(
