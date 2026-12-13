@@ -338,12 +338,13 @@ if __name__ == '__main__':
     d2 = d['belgium_tsc_64x64_adversarial']
     special_ids = {}
 
-    print("Unknown verification status of 'belgium_tsc_64x64_augmented:'")
-    special_ids['belgium_tsc_64x64_augmented'] = [id for i, id in enumerate(d1['id']) if d1['i_timeout'][i]]
-    print(special_ids['belgium_tsc_64x64_augmented'])
+    if special:
+        print("Unknown verification status of 'belgium_tsc_64x64_augmented:'")
+        special_ids['belgium_tsc_64x64_augmented'] = [id for i, id in enumerate(d1['id']) if d1['i_timeout'][i]]
+        print(special_ids['belgium_tsc_64x64_augmented'])
 
-    print("Unknown verification status of 'belgium_tsc_64x64_adversarial:'")
-    special_ids['belgium_tsc_64x64_adversarial'] = [id for i, id in enumerate(d2['id']) if d2['i_timeout'][i]]
-    print(special_ids['belgium_tsc_64x64_adversarial'])
+        print("Unknown verification status of 'belgium_tsc_64x64_adversarial:'")
+        special_ids['belgium_tsc_64x64_adversarial'] = [id for i, id in enumerate(d2['id']) if d2['i_timeout'][i]]
+        print(special_ids['belgium_tsc_64x64_adversarial'])
 
     outer_verification_loop(DEVICE, args.algorithms, args.limit, args.timeout, special)
