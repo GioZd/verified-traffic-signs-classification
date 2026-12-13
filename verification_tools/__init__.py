@@ -2,7 +2,7 @@ from .verifiers import (
     PatchSpec, 
     VerificationResult,
     Verifier,
-    # AlphaBetaCROWNBackend,
+    AlphaBetaCROWN2Backend,
     LiRPABackend,
     MILPBackend,
     register_backend
@@ -17,7 +17,7 @@ __all__ = [
     'margin',
     'VerificationResult',
     'Verifier',
-    # 'AlphaBetaCROWNBackend',
+    'AlphaBetaCROWN2Backend',
     'LiRPABackend',
     'MILPBackend',
     'register_backend'

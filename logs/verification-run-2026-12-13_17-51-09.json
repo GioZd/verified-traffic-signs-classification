@@ -1,0 +1,72 @@
+{
+  "belgium_tsc_64x64_augmented": {
+    "correct": 2,
+    "falsified": 0,
+    "verified": 1,
+    "timeout": 1,
+    "n_samples": 2,
+    "id": [
+      25,
+      29
+    ],
+    "true_label": [
+      0,
+      0
+    ],
+    "predicted_label": [
+      0,
+      0
+    ],
+    "i_verified": [
+      true,
+      false
+    ],
+    "i_falsified": [
+      false,
+      false
+    ],
+    "i_timeout": [
+      false,
+      true
+    ],
+    "i_elapsed_time": [
+      49.10939040000085,
+      323.99206299999787
+    ]
+  },
+  "belgium_tsc_64x64_adversarial": {
+    "correct": 2,
+    "falsified": 0,
+    "verified": 2,
+    "timeout": 0,
+    "n_samples": 2,
+    "id": [
+      27,
+      28
+    ],
+    "true_label": [
+      0,
+      0
+    ],
+    "predicted_label": [
+      0,
+      0
+    ],
+    "i_verified": [
+      true,
+      true
+    ],
+    "i_falsified": [
+      false,
+      false
+    ],
+    "i_timeout": [
+      false,
+      false
+    ],
+    "i_elapsed_time": [
+      29.95556779999606,
+      27.163474400003906
+    ]
+  }
+}

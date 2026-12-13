@@ -15,7 +15,7 @@ class CNN(nn.Module):
         super().__init__()
         self.height, self.width = img_size
         assert self.height % 16 == 0, "H must be a multiple of 16"
-        assert self.height % 16 == 0, "W must be a multiple of 16"
+        assert self.width % 16 == 0, "W must be a multiple of 16"
 
         # comments start from the 3x64x64 images case.
         # 3x64x64 -> 16x32x32

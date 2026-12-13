@@ -8,13 +8,29 @@ dependencies = [
     "auto-lirpa",
     "matplotlib>=3.11.2",
     "numpy>=2.5.5",
-    "onnx>=1.23.2",
-    "onnxscript>=0.7.2",
     "pillow>=13.0.0",
+    "pyyaml>=6.0.4",
     "scipy>=1.18.1",
     "torch>=2.15.0",
     "torchvision>=0.29.2",
     "tqdm>=4.70.1",
+
+    # abcrown deps
+    "onnx>=1.20.1",
+    "onnxscript>=0.7.0",
+    "onnx2pytorch @ git+https://github.com/Verified-Intelligence/onnx2pytorch@bae71f32f65534b7b13aa3a40d797919a94ace45",
+    "onnxoptimizer>=0.4.2",
+    "onnxruntime>=1.24.1",
+    "gurobipy<13.0.0",
+    "onnxsim>=0.4.36",  # CLI tool invoked, not imported
+    "pandas>=3.0.0",
+    "pillow>=10.0.0",
+    "psutil>=7.2.2",
+    "skl2onnx>=1.20.0",
+    "sortedcontainers>=2.4.0",
+    "sympy>=1.14.0",
+    "termcolor>=3.3.0",
+    "vnnlib>=1.0.2",
 ]
 
 [tool.uv]
@@ -23,11 +39,28 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
+# auto-lirpa = { path = "alpha-beta-CROWN/auto_LiRPA", editable = true }
 auto-lirpa = { git = "https://github.com/Verified-Intelligence/auto_LiRPA.git" }
+
+
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["cnn_tools*", "verification_tools*"]
+# exclude = ["tests*", "data*", "logs*", "weights*"]
+
+# [tool.setuptools]
+# Explicit list: flat layouts with several top-level folders
+# make setuptools' auto-discovery fail.
+# packages = ["verification_tools", "cnn_tools"]
+
+# [tool.setuptools.packages.find]
+# include = ["abcrown", "auto_LiRPA*", "complete_verifier*"]
+# exclude = ["complete_verifier.auto_LiRPA*", "complete_verifier.gear.tests*"]
+
+# [tool.setuptools.package-data]
+# auto_LiRPA = ["sdp/constraints/assets/*.bin"]
+
 
 [build-system]
 requires = ["setuptools"]
