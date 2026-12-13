@@ -1,9 +1,13 @@
 import argparse 
+import contextlib
 import copy
 import datetime as dt
+import io
 import itertools 
+import logging
 import json
 import os 
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -25,6 +29,7 @@ from verification_tools import (
 )
 
 from falsify import artattack, categorize_signs, get_dataset, get_default_device
+from verification_tools.verifiers import AlphaBetaCROWNBackend
 
 
 """
@@ -46,10 +51,44 @@ def parse_arguments():
     parser.add_argument("--algorithms", type=str, nargs="+", default=["lirpa"],
                         choices=["lirpa", "milp", "abcrown"],
                         help="Verifiers, tried in this order until one decides a patch.")
-    parser.add_argument("--milp-timeout", type=float, default=1.0, help="Seconds per patch for MILP.")
+    parser.add_argument("--timeout", type=float, default=2.0, help="Seconds per patch for MILP/abCROWN.")
     parser.add_argument("--limit", type=int, default=None, help="Only the first N test images (trial run).")
    
     return parser.parse_args()
+
+@contextlib.contextmanager
+def silence_all_output(log_level: int = logging.ERROR):
+    """Silence Python stdout/stderr, Python logging, and OS fd 1/2 output."""
+    prev_level = logging.root.manager.disable
+    logging.disable(log_level)
+
+    # Flush Python buffers before touching file descriptors
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    saved_stdout_fd = os.dup(1)
+    saved_stderr_fd = os.dup(2)
+
+    try:
+        os.dup2(devnull_fd, 1)
+        os.dup2(devnull_fd, 2)
+        with (
+            open(os.devnull, "w", encoding="utf-8") as f_out,
+            open(os.devnull, "w", encoding="utf-8") as f_err,
+            contextlib.redirect_stdout(f_out),
+            contextlib.redirect_stderr(f_err),
+        ):
+            yield
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(saved_stdout_fd, 1)
+        os.dup2(saved_stderr_fd, 2)
+        os.close(saved_stdout_fd)
+        os.close(saved_stderr_fd)
+        os.close(devnull_fd)
+        logging.disable(prev_level)
 
 
 def replace_dropout_with_identity(module: nn.Module) -> None:
@@ -128,14 +167,14 @@ def artverify(verifier: Verifier,
                     ).status
 
                 if crown_status == "unknown" and acrown_status != "verified":
-                    milp_status = verifier.verify(
+                    abcrown_status = verifier.verify(
                         x, target,
                         (inner_r, inner_c), patch_size,
-                        algorithm='milp'
+                        algorithm='abcrown'
                     ).status
-                    if milp_status == 'violated':
+                    if abcrown_status == 'violated':
                         return "falsified"
-                    if milp_status == 'unknown':
+                    if abcrown_status == 'unknown':
                         final_status = "timeout"
 
     return final_status
@@ -163,7 +202,7 @@ def compute_verification(model_name: str,
                          bottom_right_px: tuple[int, int] = (47, 47),
                          device: torch.device | None = None,
                          limit: int | None = None,
-                         milp_timeout: float = 1.5,
+                         timeout: float = 1.5,
                          **kwargs) -> dict[str, Any]:
 
     
@@ -178,7 +217,12 @@ def compute_verification(model_name: str,
     testset = get_dataset('Testing', agg_rule=categorize_signs)
 
     register_backend("lirpa", lambda **kw: LiRPABackend(**kw))
-    register_backend("milp", lambda: MILPBackend(timeout=milp_timeout))
+    register_backend("milp", lambda: MILPBackend(timeout=timeout))
+    register_backend("abcrown", lambda: AlphaBetaCROWNBackend(timeout=timeout, 
+                                                           abcrown_dir=os.path.join(
+                                                               'alpha-beta-CROWN',
+                                                               'complete_verifier'
+                                                            )))
     verifier = Verifier(vmodel, device=my_device)
     # attacker = PGDAttack(**kwargs)
     # grid = dict(patch_size=patch_size, stride=stride,
@@ -195,16 +239,29 @@ def compute_verification(model_name: str,
         'i_elapsed_time': []
     }
     total_samples = min(len(testset), limit) if limit else len(testset)
-    for i in tqdm.trange(total_samples, leave=True, dynamic_ncols=True):
-        x, label = testset[i]
+    special_images = [25, 29, 36, 38, 43, 45, 46]
+    progressbar = tqdm.trange(len(special_images), leave=True, dynamic_ncols=True)
+    for i in progressbar:
+        x, label = testset[special_images[i]]
         x = x.to(my_device)
         target = int(label)
-        predicted = vmodel(x.unsqueeze(0)).argmax(dim=1).item()
+        with torch.no_grad():
+            predicted = int(vmodel(x.unsqueeze(0)).argmax(dim=1).item())
         if predicted != target:
             continue  # skip when the model is already misclassified
         outcomes['correct'] += 1
-        result, elapsed = artverify(verifier, x, target, 
-                           patch_size, top_left_px, bottom_right_px)
+
+        with silence_all_output():
+            result, elapsed = artverify(
+                verifier,
+                x,
+                target,
+                patch_size,
+                top_left_px,
+                bottom_right_px,
+            )
+        # result, elapsed = artverify(verifier, x, target, 
+        #                    patch_size, top_left_px, bottom_right_px)
         outcomes[result] += 1
 
         insights['id'].append(i)
@@ -215,11 +272,19 @@ def compute_verification(model_name: str,
         insights['i_timeout'].append(result == 'timeout')
         insights['i_elapsed_time'].append(elapsed)
 
+        progressbar.set_postfix(
+            ok=outcomes["correct"],
+            ver=outcomes["verified"],
+            fal=outcomes["falsified"],
+            to=outcomes["timeout"],
+        )
+        sys.stdout.flush()
+
     return outcomes | {'n_samples': total_samples } | insights
 
 
 def outer_verification_loop(device: torch.device, algorithms: list[str],
-                            limit: int | None, milp_timeout: float):
+                            limit: int | None, timeout: float):
     all_results: dict[str, Any] = {}
     for name in [# 'belgium_tsc_64x64_basic',
                  'belgium_tsc_64x64_augmented',
@@ -234,7 +299,7 @@ def outer_verification_loop(device: torch.device, algorithms: list[str],
                                     bottom_right_px=(47, 47),
                                     device=device,
                                     limit=limit,
-                                    milp_timeout=milp_timeout)
+                                    timeout=timeout)
                                     # steps=5, restarts=6, rel_step=0.2)
 
         n = perf['n_samples']
@@ -255,4 +320,4 @@ def outer_verification_loop(device: torch.device, algorithms: list[str],
 if __name__ == '__main__':
     args = parse_arguments()
     DEVICE = torch.device(args.device) if args.device else get_default_device()
-    outer_verification_loop(DEVICE, args.algorithms, args.limit, args.milp_timeout)
+    outer_verification_loop(DEVICE, args.algorithms, args.limit, args.timeout)

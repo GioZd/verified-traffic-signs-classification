@@ -1,0 +1,135 @@
+{
+  "belgium_tsc_64x64_augmented": {
+    "correct": 6,
+    "falsified": 0,
+    "verified": 3,
+    "timeout": 3,
+    "n_samples": 2520,
+    "id": [
+      0,
+      1,
+      2,
+      4,
+      5,
+      6
+    ],
+    "true_label": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "predicted_label": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "i_verified": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ],
+    "i_falsified": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "i_timeout": [
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ],
+    "i_elapsed_time": [
+      27.307040399988182,
+      70.03094039999996,
+      18.551331700000446,
+      8.376495799981058,
+      8.096716000000015,
+      11.8772014999995
+    ]
+  },
+  "belgium_tsc_64x64_adversarial": {
+    "correct": 7,
+    "falsified": 2,
+    "verified": 5,
+    "timeout": 0,
+    "n_samples": 2520,
+    "id": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "true_label": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "predicted_label": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "i_verified": [
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true
+    ],
+    "i_falsified": [
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false
+    ],
+    "i_timeout": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "i_elapsed_time": [
+      8.068599500023993,
+      0.19172299999627285,
+      11.108162799995625,
+      17.155011299997568,
+      13.120631300000241,
+      12.164856899995357,
+      16.264603199990233
+    ]
+  }
+}

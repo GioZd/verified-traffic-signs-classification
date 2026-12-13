@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass 
 import json
 from typing import Literal, TypeAlias, Self
+# import yaml
 
 import copy
 import os
@@ -135,63 +136,63 @@ class LiRPABackend(VerificationBackend):
 
 
 # NOT USED
-# class AlphaBetaCROWNBackend(VerificationBackend):
-#     def __init__(self, timeout: float = 60.0, device: str = "cpu", 
-#                  abcrown_dir: str | None = None) -> None:
+class AlphaBetaCROWNBackend(VerificationBackend):
+    def __init__(self, timeout: float = 60.0, device: str = "cpu", 
+                 abcrown_dir: str | None = None) -> None:
         
-#         self.timeout = timeout
-#         self.device = device
-#         self.dir = Path(abcrown_dir or os.environ.get("ABCROWN_DIR", ""))
+        self.timeout = timeout
+        self.device = device
+        self.dir = Path(abcrown_dir or os.environ.get("ABCROWN_DIR", ""))
         
-#         if not (self.dir / "abcrown.py").exists():
-#             raise FileNotFoundError("Set ABCROWN_DIR to alpha-beta-CROWN/complete_verifier")
+        if not (self.dir / "abcrown.py").exists():
+            raise FileNotFoundError("Set ABCROWN_DIR to alpha-beta-CROWN/complete_verifier")
 
-#     @staticmethod
-#     def _write_vnnlib(path: Path, lb: torch.Tensor, 
-#                       ub: torch.Tensor, target: int, K: int) -> None:
+    @staticmethod
+    def _write_vnnlib(path: Path, lb: torch.Tensor, 
+                      ub: torch.Tensor, target: int, K: int) -> None:
         
-#         lb, ub = lb.flatten().tolist(), ub.flatten().tolist() # type: ignore
+        lb, ub = lb.flatten().tolist(), ub.flatten().tolist() # type: ignore
 
-#         lines = [f"(declare-const X_{i} Real)" for i in range(len(lb))]
-#         lines += [f"(declare-const Y_{k} Real)" for k in range(K)]
+        lines = [f"(declare-const X_{i} Real)" for i in range(len(lb))]
+        lines += [f"(declare-const Y_{k} Real)" for k in range(K)]
 
-#         for i, (l, u) in enumerate(zip(lb, ub)):
-#             lines += [f"(assert (>= X_{i} {l:.8f}))", f"(assert (<= X_{i} {u:.8f}))"]
+        for i, (l, u) in enumerate(zip(lb, ub)):
+            lines += [f"(assert (>= X_{i} {l:.8f}))", f"(assert (<= X_{i} {u:.8f}))"]
        
-#         # the *unsafe* region: some other class scores at least as high as the target
+        # the *unsafe* region: some other class scores at least as high as the target
     
-#         bad = " ".join(f"(and (>= Y_{k} Y_{target}))" for k in range(K) if k != target)
-#         lines.append(f"(assert (or {bad}))")
-#         path.write_text("\n".join(lines))
+        bad = " ".join(f"(and (>= Y_{k} Y_{target}))" for k in range(K) if k != target)
+        lines.append(f"(assert (or {bad}))")
+        path.write_text("\n".join(lines))
 
-#     def verify(self, model: nn.Module, spec: PatchSpec, target: int) -> VerificationResult:
-#         lb, ub = spec.lb, spec.ub
-#         if lb.ndim == 3:
-#             lb, ub = lb.unsqueeze(0), ub.unsqueeze(0)
-#         x = ((lb + ub) / 2).cpu()
-#         model = model.cpu().eval()
-#         with torch.no_grad():
-#             K = model(x).shape[1]
+    def verify(self, model: nn.Module, spec: PatchSpec, target: int) -> VerificationResult:
+        lb, ub = spec.lb, spec.ub
+        if lb.ndim == 3:
+            lb, ub = lb.unsqueeze(0), ub.unsqueeze(0)
+        x = ((lb + ub) / 2).cpu()
+        model = model.cpu().eval()
+        with torch.no_grad():
+            K = model(x).shape[1]
 
-#         with tempfile.TemporaryDirectory() as tmp:
-#             tmp = Path(tmp)
-#             onnx, vnn, res = tmp / "m.onnx", tmp / "p.vnnlib", tmp / "res.txt"
-#             torch.onnx.export(model, x, str(onnx), opset_version=12, input_names=["x"], output_names=["y"])
-#             self._write_vnnlib(vnn, lb.cpu(), ub.cpu(), target, K)
-#             cmd = ["python", "abcrown.py", "--onnx_path", str(onnx), "--vnnlib_path", str(vnn),
-#                    "--timeout", str(self.timeout), "--results_file", str(res), "--device", self.device]
-#             try:
-#                 subprocess.run(cmd, cwd=self.dir, capture_output=True, text=True, timeout=self.timeout + 60)
-#             except subprocess.TimeoutExpired:
-#                 return VerificationResult("unknown", {"reason": "subprocess timeout"})
-#             out = res.read_text().strip() if res.exists() else ""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            onnx, vnn, res = tmp / "m.onnx", tmp / "p.vnnlib", tmp / "res.txt"
+            torch.onnx.export(model, (x, ), str(onnx), opset_version=17, input_names=["x"], output_names=["y"])
+            self._write_vnnlib(vnn, lb.cpu(), ub.cpu(), target, K)
+            cmd = ["python", "abcrown.py", "--onnx_path", str(onnx), "--vnnlib_path", str(vnn),
+                   "--timeout", str(self.timeout), "--results_file", str(res), "--device", self.device]
+            try:
+                subprocess.run(cmd, cwd=self.dir, capture_output=True, text=True, timeout=self.timeout + 60)
+            except subprocess.TimeoutExpired:
+                return VerificationResult("unknown", {"reason": "subprocess timeout"})
+            out = res.read_text().strip() if res.exists() else ""
 
-#         # check "unsafe" first: it also contains the substring "safe"
-#         if out.startswith("unsafe"):
-#             return VerificationResult("violated", {"raw": out})
-#         if out.startswith("safe"):
-#             return VerificationResult("verified", {"raw": out})
-#         return VerificationResult("unknown", {"raw": out or "no result file"})
+        # check "unsafe" first: it also contains the substring "safe"
+        if out.startswith("unsafe"):
+            return VerificationResult("violated", {"raw": out})
+        if out.startswith("safe"):
+            return VerificationResult("verified", {"raw": out})
+        return VerificationResult("unknown", {"raw": out or "no result file"})
 
 
 
@@ -442,7 +443,7 @@ class MILPBackend(VerificationBackend):
 
 _BACKENDS: dict[str, Callable[[], VerificationBackend]] = {
     "lirpa": LiRPABackend,
-    # "abcrown": AlphaBetaCROWNBackend,
+    "abcrown": AlphaBetaCROWNBackend,
     "milp": MILPBackend,
 }
 
