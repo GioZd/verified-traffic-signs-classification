@@ -10,11 +10,12 @@ A.Y. 2026-2027
 ### Setup
 
 1. Install in your environment the dependencies listed in the `pyproject.toml` file. You can use the `uv` tool with `uv sync`.
-2. Execute from the root of the project the python script `scripts/download_data.py` to get the data used. ~250MB disk space required.
-3. If needed, install the repo in editable mode with 
+2. Install the repo in editable mode with 
 ```{bash}
 uv pip install -e .
 ```
+3. Execute from the root of the project the python script `scripts/download_data.py` to get the data used. ~250MB disk space required.
+
 
 ### About the Data
 
@@ -28,6 +29,7 @@ Data preprocessing includes a change of size to 64x64 and grouping the 62 distin
 - `scripts/training.py` has been used to train the models in the `weights` folder with three different degrees of robustness.
 - Run `scripts/falsify.py` to show the results of an adversarial attack on the test dataset.
 - Run `scripts/verify.py --limit [n. test samples]` to highlight how many samples were verificated, how many falsified and how many failed the verification process in reasonable time. 
+- Run `scripts/verify.py --algorithms lirpa abcrown --limit [n. test samples] --timeout [time in sec.]` to approach complete verification, at a cost of much longer time
 
 ### AI Policy 
 as reported in the report.
